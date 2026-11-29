@@ -27,6 +27,7 @@ type Cloud189PC struct {
 
 	loginParam *LoginParam
 	tokenInfo  *AppSessionResp
+	casClient  *Cloud189PC
 	loggingIn  bool
 
 	uploadThread int
@@ -107,15 +108,22 @@ func (y *Cloud189PC) Init(ctx context.Context) (err error) {
 		}
 	}
 
-	// 处理家庭云ID
-	if y.FamilyID == "" {
+	// CAS 数据账号：真实数据走它上传/恢复，主账号只存 .bin 占位
+	if y.ref == nil && y.EnableCAS && strings.TrimSpace(y.CASAccessToken) != "" && strings.TrimSpace(y.CASAccessToken) != y.AccessToken {
+		if err := y.initCASClient(); err != nil {
+			utils.Log.Warnf("[189pc] CAS 数据账号初始化失败(%v)，回落到主账号", err)
+		}
+	}
+
+	// 处理家庭云ID（CAS 数据账号模式下主号不需要家庭云，除非显式开了家庭转存）
+	if y.FamilyID == "" && !(y.EnableCAS && y.casClient != nil && !y.FamilyTransfer) {
 		if y.FamilyID, err = y.getFamilyID(); err != nil {
 			return err
 		}
 	}
 
-	// 创建中转文件夹
-	if y.FamilyTransfer || y.EnableCAS {
+	// 创建中转文件夹（CAS 数据账号模式下主号只写占位，不需要家庭中转）
+	if y.FamilyTransfer || (y.EnableCAS && y.casClient == nil) {
 		if err := y.createFamilyTransferFolder(); err != nil {
 			return err
 		}
@@ -346,6 +354,10 @@ func (y *Cloud189PC) Put(ctx context.Context, dstDir model.Obj, stream model.Fil
 }
 
 func (y *Cloud189PC) putFile(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress, casMode bool) (newObj model.Obj, err error) {
+	// CAS 数据账号模式：真实文件传到数据账号，主账号只写占位
+	if casMode && y.casClient != nil {
+		return y.uploadCASViaDataClient(ctx, dstDir, stream, up)
+	}
 	overwrite := !y.storageConfig.NoOverwriteUpload
 	isFamily := y.isFamily()
 	uploadMethod := y.UploadMethod

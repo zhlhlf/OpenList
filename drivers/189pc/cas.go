@@ -16,6 +16,7 @@ import (
 
 	"github.com/Max-Sum/base32768"
 	"github.com/OpenListTeam/OpenList/v4/drivers/base"
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
@@ -210,7 +211,94 @@ func (y *Cloud189PC) uploadCASPlaceholder(ctx context.Context, dstDir model.Obj,
 	return &casObject{Obj: casObj, payload: payload}, nil
 }
 
+// initCASClient 用 cas_access_token 建一个独立的数据面客户端。
+// 主账号只写 .bin 占位；真实数据的上传/恢复/下载链接都走这个客户端。
+func (y *Cloud189PC) initCASClient() error {
+	token := strings.TrimSpace(y.CASAccessToken)
+	c := &Cloud189PC{Addition: y.Addition, storageConfig: y.storageConfig}
+	c.Addition.AccessToken = token
+	c.Addition.Username = ""
+	c.Addition.Password = ""
+	c.Addition.VCode = ""
+	c.Addition.EnableCAS = false
+	c.Addition.FamilyTransfer = false
+	c.Addition.RootFolderID = "-11"
+	c.Addition.FamilyID = ""
+	c.Addition.Type = "personal"
+	c.RootFolderID = "-11"
+	c.client = base.NewRestyClient().SetHeaders(map[string]string{
+		"Accept":  "application/json;charset=UTF-8",
+		"Referer": WEB_URL,
+	})
+	c.tokenInfo = &AppSessionResp{AccessToken: token}
+	if err := c.refreshSession(); err != nil {
+		return err
+	}
+	y.casClient = c
+	utils.Log.Infof("[189pc] CAS 数据账号已就绪: %s", maskToken(c.tokenInfo.AccessToken))
+	return nil
+}
+
+// uploadCASViaDataClient 真实文件传到数据账号并从账号目录删除，主账号只写 .bin 占位。
+// 依赖 189 的秒传/去重池：删除目录文件后数据仍在，下载时按 md5 在数据账号里恢复。
+func (y *Cloud189PC) uploadCASViaDataClient(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) (model.Obj, error) {
+	data := y.casClient
+	if data == nil {
+		return nil, fmt.Errorf("189 cas: 数据账号未初始化")
+	}
+	sourceName := stream.GetName()
+	// 数据账号里用随机临时名，传完即删，避免同名并发冲突/特殊字符失败
+	tmpName := fmt.Sprintf("00-cas-00--%s%s", uuid.NewString(), path.Ext(sourceName))
+	stream = &WrapFileStreamer{FileStreamer: stream, Name: tmpName}
+	root := &model.Object{ID: "-11", Name: "root", IsFolder: true}
+	realObj, info, err := data.FastUploadWithInfo(ctx, root, stream, up, false, true)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, fmt.Errorf("189 cas: 数据账号上传未返回 md5 信息")
+	}
+	if realObj != nil {
+		go func() {
+			if derr := data.Delete(context.TODO(), "", realObj); derr != nil {
+				utils.Log.Errorf("189 cas: 删除数据账号临时文件失败: %s", derr)
+			}
+		}()
+	}
+	info.Name = sourceName
+	return y.uploadCASPlaceholder(ctx, dstDir, info)
+}
+
+// linkCASViaDataClient 在数据账号里按 md5 恢复出临时文件拿下载链接，用完删除。
+func (y *Cloud189PC) linkCASViaDataClient(ctx context.Context, obj *casObject, args model.LinkArgs) (*model.Link, error) {
+	data := y.casClient
+	if data == nil {
+		return nil, fmt.Errorf("189 cas: 数据账号未初始化")
+	}
+	restoreInfo := &casPayload{
+		Name:     fmt.Sprintf("00-zhlhlf-00--%s%s", uuid.NewString(), path.Ext(obj.payload.Name)),
+		Size:     obj.payload.Size,
+		MD5:      obj.payload.MD5,
+		SliceMD5: obj.payload.SliceMD5,
+	}
+	root := &model.Object{ID: "-11", Name: "root", IsFolder: true}
+	restored, err := data.restoreCASDirect(ctx, root, restoreInfo, false, true)
+	if err != nil {
+		return nil, err
+	}
+	link, err := data.linkObj(ctx, restored, args, false)
+	go func() {
+		if derr := data.Delete(context.TODO(), "", restored); derr != nil {
+			utils.Log.Errorf("189pc cas temp delete error: %s", derr)
+		}
+	}()
+	return link, err
+}
+
 func (y *Cloud189PC) linkCAS(ctx context.Context, obj *casObject, args model.LinkArgs) (*model.Link, error) {
+	if y.casClient != nil {
+		return y.linkCASViaDataClient(ctx, obj, args)
+	}
 	if y.familyTransferFolder == nil || y.familyTransferFolder.GetID() == "" {
 		if err := y.createFamilyTransferFolder(); err != nil {
 			return nil, err

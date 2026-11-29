@@ -20,6 +20,7 @@ type Addition struct {
 	FamilyTransfer bool   `json:"family_transfer"`
 	EnableCAS      bool   `json:"enable_cas" help:"Upload real file data and keep a small .bin CAS placeholder"`
 	CASEncoding    string `json:"cas_encoding" type:"select" options:"base64,base32768" default:"base64" help:"CAS placeholder filename encoding"`
+	CASAccessToken string `json:"cas_access_token" required:"false" help:"CAS 数据账号（如铂金号）的 accessToken：真实数据由它上传并生成下载链接，主账号只写 .bin 占位；留空则用主账号"`
 	NoUseOcr       bool   `json:"no_use_ocr"`
 }
 
