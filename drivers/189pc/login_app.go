@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hmac"
 	"crypto/md5"
 	crand "crypto/rand"
 	"crypto/rsa"
-	"crypto/sha1"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -20,7 +18,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 
@@ -420,61 +417,28 @@ func (y *Cloud189PC) login() (err error) {
 }
 
 // refreshSessionByApp 用 App 端 login4MergedClient 换 sessionKey / sessionSecret。
-// accessToken 走 epkey 方案：随机 K + AES-CBC 加密 param，K 用服务端 RSA 公钥包成 epkey。
 func (y *Cloud189PC) refreshSessionByApp() error {
 	utils.Log.Debugf("[189pc] refreshSessionByApp: 请求 generateRsaKey")
 	var g struct {
-		ResCode    flexInt `json:"res_code"`
-		ResMessage string  `json:"res_message"`
-		PkID       string  `json:"pkId"`
-		PubKey     string  `json:"pubKey"`
-		Ver        string  `json:"ver"`
+		PkID   string `json:"pkId"`
+		PubKey string `json:"pubKey"`
 	}
-	_, err := y.client.R().
+	if _, err := y.client.R().
 		ForceContentType("application/json;charset=UTF-8").
 		SetResult(&g).
-		SetQueryParams(map[string]string{
-			"clientType": APP_LOGIN_CLIENT_TYPE,
-			"version":    APP_LOGIN_VERSION,
-			"model":      APP_LOGIN_MODEL,
-			"osFamily":   APP_LOGIN_OS_FAMILY,
-			"osVersion":  APP_LOGIN_OS_VERSION,
-			"clientSn":   y.appDeviceID(),
-			"returnType": "JSON",
-		}).
-		Get(API_URL + "/security/generateRsaKey.action")
-	if err != nil {
+		SetQueryParam("returnType", "JSON").
+		Get(API_URL + "/security/generateRsaKey.action"); err != nil {
 		return err
 	}
 	if g.PkID == "" || g.PubKey == "" {
-		return fmt.Errorf("189 app: generateRsaKey 失败 res_code=%d msg=%s", int(g.ResCode), g.ResMessage)
+		return fmt.Errorf("189 app: generateRsaKey 未返回 pkId/pubKey")
 	}
-
-	ts := fmt.Sprintf("%d", time.Now().UnixMilli())
-	plain := strings.Join([]string{
-		"rand=" + ts,
-		"accessToken=" + url.QueryEscape(y.tokenInfo.AccessToken),
-		"clientType=" + APP_LOGIN_CLIENT_TYPE,
-		"version=" + APP_LOGIN_VERSION,
-		"clientSn=" + y.appDeviceID(),
-		"model=" + APP_LOGIN_MODEL,
-		"osFamily=" + APP_LOGIN_OS_FAMILY,
-		"osVersion=" + APP_LOGIN_OS_VERSION,
-		"networkAccessMode=WIFI",
-		"telecomsOperator=46011",
-		"channelId=nearme",
-		// must be 0：isCache=1 会让服务端复用缓存的会话/设备状态，设备被踢过之后
-		// 就一直返回 InvalidDeviceStatus；0 是强制重新换一次会话。
-		"isCache=0",
-		"deviceModel=" + APP_LOGIN_MODEL,
-		"jgOpenId=",
-	}, "&")
 
 	key, err := randAppKey(16)
 	if err != nil {
 		return err
 	}
-	param, err := aesCBCEncryptB64(plain, key, []byte(APP_LOGIN_AES_IV))
+	param, err := aesCBCEncryptB64("accessToken="+url.QueryEscape(y.tokenInfo.AccessToken), key, []byte(APP_LOGIN_AES_IV))
 	if err != nil {
 		return err
 	}
@@ -482,11 +446,6 @@ func (y *Cloud189PC) refreshSessionByApp() error {
 	if err != nil {
 		return err
 	}
-	signSrc := fmt.Sprintf("AppKey=%s&Operate=POST&RequestURI=/login4MergedClient.action&Timestamp=%s",
-		APP_LOGIN_APP_KEY, ts)
-	mac := hmac.New(sha1.New, []byte(APP_LOGIN_SIGN_KEY))
-	mac.Write([]byte(signSrc))
-	sign := hex.EncodeToString(mac.Sum(nil))
 
 	res, err := y.client.R().
 		SetHeader("content-type", "application/x-www-form-urlencoded").
@@ -494,8 +453,6 @@ func (y *Cloud189PC) refreshSessionByApp() error {
 		SetHeader("epver", "2").
 		SetHeader("epway", "3").
 		SetHeader("appkey", APP_LOGIN_APP_KEY).
-		SetHeader("timestamp", ts).
-		SetHeader("appsignature", sign).
 		SetHeader("accept", "*/*").
 		SetFormData(map[string]string{"pkId": g.PkID, "param": param}).
 		Post(API_URL + "/login4MergedClient.action")
