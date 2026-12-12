@@ -250,8 +250,11 @@ func (y *Cloud189PC) uploadCASViaDataClient(ctx context.Context, dstDir model.Ob
 	// 数据账号里用随机临时名，传完即删，避免同名并发冲突/特殊字符失败
 	tmpName := fmt.Sprintf("00-cas-00--%s%s", uuid.NewString(), path.Ext(sourceName))
 	stream = &WrapFileStreamer{FileStreamer: stream, Name: tmpName}
-	root := &model.Object{ID: "-11", Name: "root", IsFolder: true}
-	realObj, info, err := data.FastUploadWithInfo(ctx, root, stream, up, false, true)
+	dir, err := data.casDir(ctx)
+	if err != nil {
+		return nil, err
+	}
+	realObj, info, err := data.FastUploadWithInfo(ctx, dir, stream, up, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +270,35 @@ func (y *Cloud189PC) uploadCASViaDataClient(ctx context.Context, dstDir model.Ob
 	}
 	info.Name = sourceName
 	return y.uploadCASPlaceholder(ctx, dstDir, info)
+}
+
+// casDataDirName 是 CAS 数据账号里存放真实数据的目录，避免临时文件堆在根目录。
+const casDataDirName = "jczhl-ls-oplist"
+
+// casDir 返回 CAS 数据账号的专用目录，不存在则创建一次并缓存。
+func (y *Cloud189PC) casDir(ctx context.Context) (model.Obj, error) {
+	y.casDirMu.Lock()
+	defer y.casDirMu.Unlock()
+	if y.casRootFolder != nil {
+		return y.casRootFolder, nil
+	}
+	root := &model.Object{ID: "-11", Name: "root", IsFolder: true}
+	objs, err := y.getFiles(ctx, root.GetID(), false)
+	if err != nil {
+		return nil, err
+	}
+	for _, obj := range objs {
+		if obj.IsDir() && obj.GetName() == casDataDirName {
+			y.casRootFolder = obj
+			return obj, nil
+		}
+	}
+	folder, err := y.MakeDir(ctx, root, casDataDirName)
+	if err != nil {
+		return nil, err
+	}
+	y.casRootFolder = folder
+	return folder, nil
 }
 
 // deleteCASTempAsync 异步删除 CAS 临时文件：批量任务偶发失败，失败后重试，
@@ -301,8 +333,11 @@ func (y *Cloud189PC) linkCASViaDataClient(ctx context.Context, obj *casObject, a
 		MD5:      obj.payload.MD5,
 		SliceMD5: obj.payload.SliceMD5,
 	}
-	root := &model.Object{ID: "-11", Name: "root", IsFolder: true}
-	restored, err := data.restoreCASDirect(ctx, root, restoreInfo, false, true)
+	dir, err := data.casDir(ctx)
+	if err != nil {
+		return nil, err
+	}
+	restored, err := data.restoreCASDirect(ctx, dir, restoreInfo, false, true)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/drivers/base"
@@ -34,6 +35,8 @@ type Cloud189PC struct {
 
 	familyTransferFolder    *Cloud189Folder
 	cleanFamilyTransferFile func()
+	casRootFolder           model.Obj
+	casDirMu                sync.Mutex
 
 	storageConfig driver.Config
 	ref           *Cloud189PC
