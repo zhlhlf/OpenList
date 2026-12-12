@@ -162,7 +162,7 @@ func TestRefreshSessionFallsBackToLogin(t *testing.T) {
 	})
 	mux.HandleFunc("/api/logbox/oauth2/oAuth2SdkLoginByPassword.do", func(w http.ResponseWriter, r *http.Request) {
 		loginCalls++
-		paras := xxteaEncryptHex([]byte("accessToken=NEWTOKEN123456&nickName=tester"))
+		paras := xxteaEncryptHex([]byte("accessToken=5NEWTOKEN123456&nickName=tester"))
 		json.NewEncoder(w).Encode(map[string]any{
 			"result":      "0",
 			"msg":         "",
@@ -196,12 +196,12 @@ func TestRefreshSessionFallsBackToLogin(t *testing.T) {
 			t.Errorf("param 解密失败: %v", err)
 			return
 		}
-		if !strings.Contains(plain, "accessToken=NEWTOKEN123456") {
+		if !strings.Contains(plain, "accessToken=5NEWTOKEN123456") {
 			t.Errorf("重新登录后没有使用新 token: %s", plain)
 		}
 		xmlText := "<userSession><loginName>u</loginName><sessionKey>SK-NEW</sessionKey>" +
 			"<sessionSecret>SS-NEW</sessionSecret><familySessionKey>FK-NEW</familySessionKey>" +
-			"<eAccessToken>NEWTOKEN123456</eAccessToken></userSession>"
+			"<eAccessToken>5NEWTOKEN123456</eAccessToken></userSession>"
 		ct, _ := aesCBCEncryptB64(url.QueryEscape(xmlText), key, []byte(APP_LOGIN_AES_IV))
 		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><encrypt><ciphertext>%s</ciphertext></encrypt>`, ct)
 	})
@@ -246,10 +246,69 @@ func TestRefreshSessionFallsBackToLogin(t *testing.T) {
 	if mergedCalls != 2 {
 		t.Fatalf("App 换 session 调用次数不符: %d", mergedCalls)
 	}
-	if y.AccessToken != "NEWTOKEN123456" || y.tokenInfo.AccessToken != "NEWTOKEN123456" {
+	if y.AccessToken != "5NEWTOKEN123456" || y.tokenInfo.AccessToken != "5NEWTOKEN123456" {
 		t.Fatalf("token 未更新: addition=%q tokenInfo=%q", y.AccessToken, y.tokenInfo.AccessToken)
 	}
 	if y.tokenInfo.SessionKey != "SK-NEW" {
+		t.Fatalf("sessionKey 不符: %q", y.tokenInfo.SessionKey)
+	}
+}
+
+func TestRefreshSessionRoutesAppTokenToMerged(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	pubB64 := base64.StdEncoding.EncodeToString(der)
+	var pcCalls, mergedCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/security/generateRsaKey.action", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"pkId": "PID123", "pubKey": pubB64, "ver": "2"})
+	})
+	mux.HandleFunc("/login4MergedClient.action", func(w http.ResponseWriter, r *http.Request) {
+		mergedCalls++
+		r.ParseForm()
+		raw, _ := base64.StdEncoding.DecodeString(r.Header.Get("epkey"))
+		key, err := rsa.DecryptPKCS1v15(rand.Reader, priv, raw)
+		if err != nil {
+			t.Errorf("epkey 解密失败: %v", err)
+			return
+		}
+		plain, err := aesCBCDecryptB64(r.PostFormValue("param"), key, []byte(APP_LOGIN_AES_IV))
+		if err != nil {
+			t.Errorf("param 解密失败: %v", err)
+			return
+		}
+		if !strings.Contains(plain, "accessToken=5APPT0KEN") {
+			t.Errorf("没用 App token: %s", plain)
+		}
+		xmlText := "<userSession><loginName>u</loginName><sessionKey>SK-APP</sessionKey>" +
+			"<sessionSecret>SS-APP</sessionSecret></userSession>"
+		ct, _ := aesCBCEncryptB64(url.QueryEscape(xmlText), key, []byte(APP_LOGIN_AES_IV))
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><encrypt><ciphertext>%s</ciphertext></encrypt>`, ct)
+	})
+	mux.HandleFunc("/getSessionForPC.action", func(w http.ResponseWriter, r *http.Request) {
+		pcCalls++
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><error><code>UserInvalidOpenToken</code></error>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	y := &Cloud189PC{}
+	y.client = resty.New().SetTransport(hostRewrite{host: host})
+	y.tokenInfo = &AppSessionResp{AccessToken: "5APPT0KEN"}
+	if err := y.refreshSession(); err != nil {
+		t.Fatalf("refreshSession 失败: %v", err)
+	}
+	if mergedCalls != 1 {
+		t.Fatalf("App token 应走 login4MergedClient, mergedCalls=%d", mergedCalls)
+	}
+	if pcCalls != 0 {
+		t.Fatalf("App token 不应先走 PC, pcCalls=%d", pcCalls)
+	}
+	if y.tokenInfo.SessionKey != "SK-APP" {
 		t.Fatalf("sessionKey 不符: %q", y.tokenInfo.SessionKey)
 	}
 }

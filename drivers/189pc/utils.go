@@ -434,26 +434,33 @@ func (y *Cloud189PC) refreshSession() (err error) {
 	if y.ref != nil {
 		return y.ref.refreshSession()
 	}
-	utils.Log.Debugf("[189pc] refreshSession: 使用 App 方案 (login4MergedClient), accessToken=%s", maskToken(y.tokenInfo.AccessToken))
-	appErr := y.refreshSessionByApp()
-	if appErr == nil {
-		utils.Log.Debugf("[189pc] refreshSession: App 方案成功, sessionKey=%s", y.tokenInfo.SessionKey)
+	// App 端签发的 accessToken 以 "5" 开头，网页/PC 端不是。
+	// 走错路只会拿到 UserInvalidOpenToken，所以先按前缀分流，另一条仅作兜底。
+	isApp := strings.HasPrefix(y.tokenInfo.AccessToken, "5")
+	var appErr, pcErr error
+	if isApp {
+		utils.Log.Debugf("[189pc] refreshSession: App token, 走 login4MergedClient, accessToken=%s", maskToken(y.tokenInfo.AccessToken))
+		if appErr = y.refreshSessionByApp(); appErr == nil {
+			utils.Log.Debugf("[189pc] refreshSession: App 方案成功, sessionKey=%s", y.tokenInfo.SessionKey)
+		} else {
+			utils.Log.Debugf("[189pc] refreshSession: App 方案失败(%v), 兜底 PC 方案", appErr)
+			pcErr = y.refreshSessionByPC()
+		}
+	} else {
+		utils.Log.Debugf("[189pc] refreshSession: 非 App token, 走 getSessionForPC, accessToken=%s", maskToken(y.tokenInfo.AccessToken))
+		if pcErr = y.refreshSessionByPC(); pcErr == nil {
+			utils.Log.Debugf("[189pc] refreshSession: PC 方案成功, sessionKey=%s", y.tokenInfo.SessionKey)
+		} else {
+			utils.Log.Debugf("[189pc] refreshSession: PC 方案失败(%v), 兜底 App 方案", pcErr)
+			appErr = y.refreshSessionByApp()
+		}
+	}
+	if appErr == nil || pcErr == nil {
 		if y.GetStorage().ID != 0 {
 			op.MustSaveDriverStorage(y)
 		}
 		return nil
 	}
-	utils.Log.Debugf("[189pc] refreshSession: App 方案失败(%v), 回落 PC 方案 (getSessionForPC)", appErr)
-
-	pcErr := y.refreshSessionByPC()
-	if pcErr == nil {
-		utils.Log.Debugf("[189pc] refreshSession: PC 方案成功, sessionKey=%s", y.tokenInfo.SessionKey)
-		if y.GetStorage().ID != 0 {
-			op.MustSaveDriverStorage(y)
-		}
-		return nil
-	}
-	utils.Log.Debugf("[189pc] refreshSession: PC 方案失败(%v)", pcErr)
 
 	if y.Username == "" || y.Password == "" {
 		return fmt.Errorf("刷新会话失败: app=%v; pc=%v（未配置用户名/密码，无法自动账密重登）", appErr, pcErr)
