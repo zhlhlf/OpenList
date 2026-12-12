@@ -286,13 +286,12 @@ func (y *Cloud189PC) linkCASViaDataClient(ctx context.Context, obj *casObject, a
 	if err != nil {
 		return nil, err
 	}
-	link, err := data.linkObj(ctx, restored, args, false)
-	go func() {
-		if derr := data.Delete(context.TODO(), "", restored); derr != nil {
-			utils.Log.Errorf("189pc cas temp delete error: %s", derr)
-		}
-	}()
-	return link, err
+	link, linkErr := data.linkObj(ctx, restored, args, false)
+	// 拿到链接后立刻删除临时文件，同时清空回收站，避免数据账号堆积
+	if derr := data.Delete(ctx, "", restored); derr != nil {
+		utils.Log.Errorf("189pc cas 临时文件删除失败(%s): %s", restored.GetName(), derr)
+	}
+	return link, linkErr
 }
 
 func (y *Cloud189PC) linkCAS(ctx context.Context, obj *casObject, args model.LinkArgs) (*model.Link, error) {
@@ -314,13 +313,12 @@ func (y *Cloud189PC) linkCAS(ctx context.Context, obj *casObject, args model.Lin
 	if err != nil {
 		return nil, err
 	}
-	link, err := y.linkObj(ctx, restored, args, true)
-	go func() {
-		if err := y.Delete(context.TODO(), y.FamilyID, restored); err != nil {
-			utils.Log.Errorf("189pc cas temp delete error: %s", err)
-		}
-	}()
-	return link, err
+	link, linkErr := y.linkObj(ctx, restored, args, true)
+	// 拿到链接后立刻删除家庭中转临时文件
+	if derr := y.Delete(ctx, y.FamilyID, restored); derr != nil {
+		utils.Log.Errorf("189pc cas 中转临时文件删除失败(%s): %s", restored.GetName(), derr)
+	}
+	return link, linkErr
 }
 
 func (y *Cloud189PC) restoreCASDirect(ctx context.Context, dstDir model.Obj, info *casPayload, isFamily bool, overwrite bool) (model.Obj, error) {
