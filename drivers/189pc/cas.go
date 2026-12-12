@@ -269,6 +269,26 @@ func (y *Cloud189PC) uploadCASViaDataClient(ctx context.Context, dstDir model.Ob
 	return y.uploadCASPlaceholder(ctx, dstDir, info)
 }
 
+// deleteCASTempAsync 异步删除 CAS 临时文件：批量任务偶发失败，失败后重试，
+// 全部失败再打错误日志（带文件名，便于定位残留）。
+func deleteCASTempAsync(client *Cloud189PC, familyID string, obj model.Obj) {
+	go func() {
+		name := obj.GetName()
+		for attempt := 1; attempt <= 3; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := client.Delete(ctx, familyID, obj)
+			cancel()
+			if err == nil {
+				utils.Log.Debugf("[189pc] CAS 临时文件已删除: %s", name)
+				return
+			}
+			utils.Log.Warnf("[189pc] CAS 临时文件删除失败(%s) 第 %d 次: %s", name, attempt, err)
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+		utils.Log.Errorf("[189pc] CAS 临时文件删除失败(%s): 重试 3 次后放弃", name)
+	}()
+}
+
 // linkCASViaDataClient 在数据账号里按 md5 恢复出临时文件拿下载链接，用完删除。
 func (y *Cloud189PC) linkCASViaDataClient(ctx context.Context, obj *casObject, args model.LinkArgs) (*model.Link, error) {
 	data := y.casClient
@@ -287,10 +307,7 @@ func (y *Cloud189PC) linkCASViaDataClient(ctx context.Context, obj *casObject, a
 		return nil, err
 	}
 	link, linkErr := data.linkObj(ctx, restored, args, false)
-	// 拿到链接后立刻删除临时文件，同时清空回收站，避免数据账号堆积
-	if derr := data.Delete(ctx, "", restored); derr != nil {
-		utils.Log.Errorf("189pc cas 临时文件删除失败(%s): %s", restored.GetName(), derr)
-	}
+	deleteCASTempAsync(data, "", restored)
 	return link, linkErr
 }
 
@@ -314,10 +331,7 @@ func (y *Cloud189PC) linkCAS(ctx context.Context, obj *casObject, args model.Lin
 		return nil, err
 	}
 	link, linkErr := y.linkObj(ctx, restored, args, true)
-	// 拿到链接后立刻删除家庭中转临时文件
-	if derr := y.Delete(ctx, y.FamilyID, restored); derr != nil {
-		utils.Log.Errorf("189pc cas 中转临时文件删除失败(%s): %s", restored.GetName(), derr)
-	}
+	deleteCASTempAsync(y, y.FamilyID, restored)
 	return link, linkErr
 }
 
