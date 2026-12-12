@@ -248,7 +248,7 @@ func (y *Cloud189PC) uploadCASViaDataClient(ctx context.Context, dstDir model.Ob
 	}
 	sourceName := stream.GetName()
 	// 数据账号里用随机临时名，传完即删，避免同名并发冲突/特殊字符失败
-	tmpName := fmt.Sprintf("00-cas-00--%s%s", uuid.NewString(), path.Ext(sourceName))
+	tmpName := fmt.Sprintf("00-jczhl-00--%s%s", uuid.NewString(), path.Ext(sourceName))
 	stream = &WrapFileStreamer{FileStreamer: stream, Name: tmpName}
 	dir, err := data.casDir(ctx)
 	if err != nil {
